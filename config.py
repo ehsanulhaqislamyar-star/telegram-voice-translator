@@ -74,9 +74,9 @@ LOG_DIR = Path(os.getenv("LOG_DIR") or BASE_DIR / "logs")
 # ---------------------------------------------------------------------------
 # Limits
 # ---------------------------------------------------------------------------
-FREE_LIMIT = _int_env("FREE_REQUEST_LIMIT", 5, minimum=1)
+FREE_LIMIT = _int_env("FREE_REQUEST_LIMIT", 3, minimum=1)
 PREMIUM_LIMIT = _int_env("PREMIUM_REQUEST_LIMIT", 30, minimum=1)
-RATE_LIMIT_WINDOW = 10 * 60  # seconds
+RATE_LIMIT_WINDOW = 24 * 60 * 60  # seconds
 
 BURST_WINDOW = 60  # seconds
 BURST_MAX_REQUESTS = _int_env("BURST_MAX_REQUESTS", 6, minimum=1)
