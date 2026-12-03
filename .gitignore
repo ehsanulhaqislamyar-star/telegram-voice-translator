@@ -4,4 +4,5 @@ __pycache__/
 *.pyc
 bot.db
 logs/
-downloads/
+.ruff_cache/
+.pytest_cache/

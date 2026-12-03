@@ -1,68 +1,63 @@
-
-from datetime import datetime
-from html import escape
-
-from aiogram import Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 
-from database import get_translation_history
-
+from config import ENABLE_DELETE_HISTORY
+from database import delete_user_texts, get_translation
+from handlers.voice import send_voice_note
+from services.audio import find_saved_output
+from services.languages import get_catalog
+from ui import keyboards, screens, texts
+from ui.callbacks import HistoryCB
+from ui.helpers import ack, delete_user_message, pair_label, ref_of, show
 
 router = Router()
 
 
-@router.message(Command("history"))
-async def history_handler(message: Message):
+@router.callback_query(HistoryCB.filter(F.action == "list"))
+async def history_page(callback: CallbackQuery, callback_data: HistoryCB, bot: Bot):
+    await ack(callback)
 
-    records = await get_translation_history(
-        user_id=message.from_user.id,
-        limit=5,
-    )
+    await show(bot, callback, *await screens.history_list(callback.from_user.id, callback_data.page))
 
-    if not records:
-        await message.answer(
-            "📭 You don't have any translation history yet."
-        )
+
+@router.callback_query(HistoryCB.filter(F.action == "view"))
+async def history_item(callback: CallbackQuery, callback_data: HistoryCB, bot: Bot):
+    screen = await screens.history_detail(callback.from_user.id, callback_data.tid, callback_data.page)
+
+    if screen is None:
+        await ack(callback, texts.TOAST_GONE, alert=True)
         return
 
-    lines = ["📚 <b>Your Recent Translations</b>\n"]
+    await ack(callback)
+    await show(bot, callback, *screen)
 
-    for record in records:
 
-        created_at = datetime.fromtimestamp(
-            record["created_at"]
-        ).strftime("%Y-%m-%d %H:%M")
+@router.callback_query(HistoryCB.filter(F.action == "replay"))
+async def replay_voice(callback: CallbackQuery, callback_data: HistoryCB, bot: Bot):
+    record = await get_translation(callback.from_user.id, callback_data.tid)
+    path = await find_saved_output(callback_data.tid)
 
-        status = record["status"].upper()
+    if record is None or path is None:
+        await ack(callback, texts.TOAST_VOICE_GONE, alert=True)
+        return
 
-        lines.append(
-            f"🆔 <b>Translation #{record['id']}</b>\n"
-            f"📅 {created_at}\n"
-            f"🔄 {escape(record['source_language'])} → "
-            f"{escape(record['target_language'])}\n"
-            f"📌 Status: {escape(status)}"
-        )
+    await ack(callback)
 
-        if record["recognized_text"]:
-            original = escape(
-                record["recognized_text"][:250]
-            )
-            lines.append(f"📝 Original: {original}")
+    chat_id, _message_id = ref_of(callback)
+    catalog = await get_catalog()
+    caption = f"🔊 <b>{pair_label(catalog, record['source_language'], record['target_language'])}</b>"
 
-        if record["translated_text"]:
-            translated = escape(
-                record["translated_text"][:250]
-            )
-            lines.append(f"🌐 Translation: {translated}")
+    await send_voice_note(bot, chat_id, path, caption=caption, reply_markup=keyboards.replay_kb())
 
-        if record["error_message"]:
-            error = escape(record["error_message"][:150])
-            lines.append(f"⚠️ Error: {error}")
 
-        lines.append("")
+if ENABLE_DELETE_HISTORY:
 
-    await message.answer(
-        "\n".join(lines),
-        parse_mode="HTML",
-    )
+    @router.message(Command("deletehistory"))
+    async def delete_history_handler(message: Message):
+        if message.from_user is None:
+            return
+
+        await delete_user_texts(message.from_user.id)
+        await delete_user_message(message)
+        await message.answer(texts.HISTORY_DELETED, reply_markup=keyboards.back_to_menu())

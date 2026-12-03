@@ -1,11 +1,22 @@
-
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-import httpx
+import aiofiles
 
-from config import VOICE2VOICE_API
 from api.client import get_api_client
+from config import MAX_OUTPUT_SIZE, VOICE2VOICE_API
+
+
+def _prepare_directory(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _remove_quietly(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+def _is_non_empty_file(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
 
 
 async def translate_audio(
@@ -13,6 +24,8 @@ async def translate_audio(
     source_language: str,
     target_language: str,
     output_format: str = "mp3",
+    filename: str = "voice.ogg",
+    content_type: str = "audio/ogg",
 ):
     url = "api/translate"
 
@@ -22,22 +35,17 @@ async def translate_audio(
         "output_format": output_format,
     }
 
+    # Read without blocking the event loop (the file is at most ~12 MB).
+    async with aiofiles.open(file_path, "rb") as audio_file:
+        audio_bytes = await audio_file.read()
+
     client = get_api_client()
 
-    with open(file_path, "rb") as audio_file:
-        files = {
-            "file": (
-                "voice.ogg",
-                audio_file,
-                "audio/ogg",
-            )
-        }
-
-        response = await client.post(
-            url,
-            data=data,
-            files=files,
-        )
+    response = await client.post(
+        url,
+        data=data,
+        files={"file": (filename, audio_bytes, content_type)},
+    )
 
     response.raise_for_status()
 
@@ -74,16 +82,11 @@ async def download_translated_audio(
     target = urlsplit(full_url)
 
     # Only allow downloads from the configured API host.
-    if (
-        target.scheme != base.scheme
-        or target.netloc != base.netloc
-        or target.username
-        or target.password
-    ):
+    if target.scheme != base.scheme or target.netloc != base.netloc or target.username or target.password:
         raise ValueError("Untrusted audio URL")
 
     output_path = Path(destination)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _prepare_directory(output_path)
 
     client = get_api_client()
 
@@ -91,16 +94,28 @@ async def download_translated_audio(
         async with client.stream("GET", full_url) as response:
             response.raise_for_status()
 
-            with output_path.open("wb") as output_file:
-                async for chunk in response.aiter_bytes(64 * 1024):
-                    output_file.write(chunk)
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_OUTPUT_SIZE:
+                raise ValueError("Translated audio exceeds size limit")
 
-    except Exception:
-        output_path.unlink(missing_ok=True)
+            written = 0
+
+            async with aiofiles.open(output_path, "wb") as output_file:
+                async for chunk in response.aiter_bytes(64 * 1024):
+                    written += len(chunk)
+
+                    if written > MAX_OUTPUT_SIZE:
+                        raise ValueError("Translated audio exceeds size limit")
+
+                    await output_file.write(chunk)
+
+    except BaseException:
+        # Never leave a partial file behind (also on cancellation), then re-raise.
+        _remove_quietly(output_path)
         raise
 
-    if not output_path.is_file() or output_path.stat().st_size == 0:
-        output_path.unlink(missing_ok=True)
+    if not _is_non_empty_file(output_path):
+        _remove_quietly(output_path)
         raise ValueError("Downloaded audio file is empty")
 
     return output_path

@@ -1,8 +1,6 @@
-
 import httpx
 
-from config import VOICE2VOICE_API
-
+from config import VOICE2VOICE_API, VOICE2VOICE_API_KEY
 
 _client: httpx.AsyncClient | None = None
 
@@ -23,10 +21,15 @@ def get_api_client() -> httpx.AsyncClient:
             max_keepalive_connections=10,
         )
 
+        headers = {}
+        if VOICE2VOICE_API_KEY:
+            headers["Authorization"] = f"Bearer {VOICE2VOICE_API_KEY}"
+
         _client = httpx.AsyncClient(
             base_url=VOICE2VOICE_API.rstrip("/") + "/",
             timeout=timeout,
             limits=limits,
+            headers=headers,
             follow_redirects=False,
         )
 
